@@ -1,7 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { listProfiles, initVault, syncActiveSession, switchProfile, listProfilesDirect } from '../src/sidecar/vault-manager.js';
-import { calculateResetCountdown } from '../src/sidecar/quota-poller.js';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const home = fs.mkdtempSync(path.join(os.tmpdir(), 'antigravity-switcher-test-'));
+const bin = path.join(home, 'bin');
+fs.mkdirSync(bin);
+process.env.HOME = home;
+process.env.USERPROFILE = home;
+process.env.APPDATA = path.join(home, 'roaming');
+process.env.XDG_CONFIG_HOME = path.join(home, 'config');
+process.env.PATH = bin;
+test.after(() => fs.rmSync(home, { recursive: true, force: true }));
+
+const { listProfiles, initVault, syncActiveSession, switchProfile, listProfilesDirect } = await import('../src/sidecar/vault-manager.js');
+const { calculateResetCountdown } = await import('../src/sidecar/quota-poller.js');
 
 test('Vault initialization creates valid profiles list', () => {
   const profiles = initVault();
@@ -98,5 +112,62 @@ test('getAllAccountsQuotaSummary accurately classifies accounts with exhausted w
       }
     }
   });
+});
+
+test('Linux switches saved sessions and uses XDG paths', { skip: process.platform !== 'linux' }, async () => {
+  const keyring = path.join(home, 'mock-keyring.json');
+  fs.writeFileSync(path.join(bin, 'python3'), `#!${process.execPath}
+const fs = require('node:fs');
+const keyring = ${JSON.stringify(keyring)};
+if (process.argv[3] === 'read') process.stdout.write(fs.readFileSync(keyring));
+else {
+  const payload = fs.readFileSync(0, 'utf8');
+  if (JSON.parse(payload).token === 'rejected') process.exit(3);
+  fs.writeFileSync(keyring, payload);
+}
+`, { mode: 0o700 });
+
+  const appDir = path.join(process.env.XDG_CONFIG_HOME, 'Antigravity');
+  const appStorage = path.join(appDir, 'app_storage.json');
+  const emailKey = 'agy.onboarding.lastLoginUsername';
+  const oldEmailKey = 'jetski.onboarding.lastLoginUsername';
+  fs.mkdirSync(appDir, { recursive: true });
+  fs.writeFileSync(appStorage, JSON.stringify({
+    [emailKey]: 'one@example.test', [oldEmailKey]: 'stale@example.test', theme: 'dark'
+  }));
+  fs.writeFileSync(path.join(appDir, 'DevToolsActivePort'), '23456\n/devtools/browser/test\n');
+  const { CdpBridge } = await import('../src/sidecar/cdp-bridge.js');
+  assert.equal(new CdpBridge().getDevToolsPort(), 23456);
+
+  const first = { token: 'first-token' };
+  const second = {
+    token: { access_token: 'second-access-token', refresh_token: 'second-refresh-token' },
+    id_token_email: 'two@example.test'
+  };
+  fs.writeFileSync(keyring, JSON.stringify(first));
+  const firstProfile = syncActiveSession().find(profile => profile.isActive);
+  assert.equal(firstProfile.email, 'one@example.test');
+  fs.writeFileSync(keyring, JSON.stringify(second));
+  const secondProfile = syncActiveSession().find(profile => profile.isActive);
+  const sessionDir = path.join(home, '.gemini', 'antigravity-switcher', 'vault', 'sessions');
+  const firstSession = path.join(sessionDir, `${firstProfile.id}.json`);
+  assert.equal(fs.statSync(firstSession).mode & 0o777, 0o600);
+
+  fs.writeFileSync(firstSession, JSON.stringify({ token: 'rejected' }));
+  assert.throws(() => switchProfile(firstProfile.id), /Linux Secret Service/);
+  assert.equal(listProfilesDirect().find(profile => profile.isActive).id, secondProfile.id);
+  assert.deepEqual(JSON.parse(fs.readFileSync(keyring, 'utf8')), second);
+
+  fs.writeFileSync(firstSession, JSON.stringify(first));
+  switchProfile(firstProfile.id);
+  assert.deepEqual(JSON.parse(fs.readFileSync(keyring, 'utf8')), first);
+  assert.deepEqual(JSON.parse(fs.readFileSync(appStorage, 'utf8')), {
+    [emailKey]: firstProfile.email, [oldEmailKey]: firstProfile.email, theme: 'dark'
+  });
+  assert.equal(listProfilesDirect().find(profile => profile.isActive).id, firstProfile.id);
+
+  switchProfile(secondProfile.id);
+  assert.deepEqual(JSON.parse(fs.readFileSync(keyring, 'utf8')), second);
+  assert.equal(listProfilesDirect().find(profile => profile.isActive).id, secondProfile.id);
 });
 

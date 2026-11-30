@@ -9,7 +9,7 @@
   <p>
     <a href="https://github.com/omid-io/antigravity-account-switcher"><img src="https://img.shields.io/github/last-commit/omid-io/antigravity-account-switcher?style=flat-square&label=last%20commit" alt="Last commit" /></a>
     <a href="https://github.com/omid-io/antigravity-account-switcher/blob/master/LICENSE"><img src="https://img.shields.io/github/license/omid-io/antigravity-account-switcher?style=flat-square" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/Platform-Windows-0078D6?style=flat-square&logo=windows11&logoColor=white" alt="Windows" />
+    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-0078D6?style=flat-square" alt="Windows and Linux" />
     <img src="https://img.shields.io/badge/Node.js-22.4%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js 22.4 or newer recommended" />
   </p>
   <p>
@@ -25,7 +25,7 @@
 
 ## What it does
 
-**Antigravity Account Switcher** is a Windows-focused account manager for Google Antigravity Desktop. It adds an in-app account panel, keeps local snapshots of the Google sessions you choose to save, and lets you switch the active account without juggling separate launcher windows.
+**Antigravity Account Switcher** manages Google Antigravity Desktop accounts on Windows and Linux. It adds an in-app account panel, keeps local snapshots of the Google sessions you choose to save, and lets you switch the active account without juggling separate launcher windows.
 
 <div align="center">
   <img src="assets/preview.webp" alt="Antigravity Account Switcher - In-App Glassmorphic Modal & Quota Dashboard" width="85%" style="max-width: 720px;" />
@@ -33,9 +33,6 @@
 </div>
 
 A lightweight Node.js sidecar connects to the Antigravity renderer through the Chrome DevTools Protocol (CDP). It coordinates the local account vault, reads quota information exposed by Antigravity's local Language Server, and can optionally react to quota-exhaustion signals.
-
-> [!IMPORTANT]
-> The current implementation targets **Windows**. It reads and writes the Antigravity credential in **Windows Credential Manager** and uses Antigravity paths under `%APPDATA%`. macOS and Linux are not currently supported by this codebase.
 
 ## Features
 
@@ -63,10 +60,10 @@ This is best-effort event detection, not a guarantee that every quota error will
 
 ### Requirements
 
-- Windows 10 or Windows 11.
+- Windows 10 or 11 with PowerShell, or a Linux desktop session with an unlocked Secret Service keyring.
 - Google Antigravity Desktop installed and signed in at least once.
 - Node.js **22.4+ recommended** for stable built-in WebSocket support used by the CDP bridge. `package.json` currently declares `node >=18`, but older Node versions may require the experimental WebSocket flag or may not support the CDP connection as expected.
-- PowerShell and access to the current Windows user's Credential Manager.
+- On Linux, install Python 3, PyGObject and the libsecret introspection bindings. On Debian or Ubuntu, run `sudo apt install python3-gi gir1.2-secret-1`. The `python3` on your PATH needs access to these bindings.
 
 ### Option 1: 1-Line Native Windows PowerShell (Recommended — Zero Dependency)
 
@@ -95,7 +92,7 @@ npx antigravity-account-switcher status
 
 ### Option 3: Install from source
 
-```powershell
+```sh
 git clone https://github.com/omid-io/antigravity-account-switcher.git
 cd antigravity-account-switcher
 npm run install-plugin
@@ -104,8 +101,10 @@ npm run install-plugin
 The installer installs the project into:
 
 ```text
-%USERPROFILE%\.gemini\config\plugins\antigravity-account-switcher
+~/.gemini/config/plugins/antigravity-account-switcher
 ```
+
+On Linux, for the in-app panel, quit Antigravity and launch its desktop executable with `--remote-debugging-port=0`. For example, run `/path/to/antigravity --remote-debugging-port=0`. If the plugin sidecar does not start automatically, run `npm start` from the checkout. The CLI can save and switch accounts without the panel.
 
 ### Option 4: Antigravity Marketplace Card
 
@@ -148,7 +147,7 @@ Run commands via `npx antigravity-account-switcher <command>` (or `node bin/cli.
 | `npx antigravity-account-switcher uninstall` | Remove the installed plugin. |
 | `npx antigravity-account-switcher --help` | Show CLI help. |
 
-If the sidecar is offline when `switch` is run, the CLI can update the saved Windows credential, but Antigravity may need a manual restart or reload before the change is reflected in the UI.
+If the sidecar is offline when `switch` is run, the CLI updates the system credential store. Restart Antigravity if the UI still shows the previous account.
 
 ## How it is put together
 
@@ -157,7 +156,7 @@ flowchart TD
     A[Antigravity Desktop Renderer] <-->|Chrome DevTools Protocol| B[Node.js Sidecar]
     B <-->|Local HTTP API :51444| C[Injected Account Panel]
     B --> D[Vault Manager]
-    D --> E[Windows Credential Manager]
+    D --> E[System Credential Store]
     D --> F[Local JSON Profile Vault]
     B --> G[Quota Poller]
     G <-->|Local Language Server RPC| A
@@ -165,7 +164,9 @@ flowchart TD
     A -->|Console / Network quota signals| H
 ```
 
-The sidecar exposes its local API on `127.0.0.1:51444`. The CDP bridge discovers Antigravity's `DevToolsActivePort` file under `%APPDATA%\Antigravity` and connects to the renderer's WebSocket debugger endpoint.
+The sidecar exposes its local API on `127.0.0.1:51444`. The CDP bridge reads `DevToolsActivePort` from the Antigravity config directory and connects to the renderer's WebSocket debugger endpoint.
+
+API requests require a token generated at sidecar startup. The sidecar sends the token to the Antigravity panel and stores a user-private copy in the vault for the CLI. Browser requests must come from the connected Antigravity renderer.
 
 ## Security and data
 
@@ -176,17 +177,22 @@ The sidecar exposes its local API on `127.0.0.1:51444`. The CDP bridge discovers
 | --- | --- |
 | Profile index | `~/.gemini/antigravity-switcher/vault/profiles.json` |
 | Saved session snapshots | `~/.gemini/antigravity-switcher/vault/sessions/` |
-| Active Antigravity credential | Windows Credential Manager — `LegacyGeneric:target=gemini:antigravity` |
-| Active account email metadata | `%APPDATA%\Antigravity\app_storage.json` |
+| Active Antigravity credential | Windows Credential Manager (`LegacyGeneric:target=gemini:antigravity`) or Linux Secret Service (`service=gemini`, `username=antigravity`) |
+| Antigravity config directory | `%APPDATA%\Antigravity` on Windows or `${XDG_CONFIG_HOME:-$HOME/.config}/Antigravity` on Linux |
+| Active account email metadata | `app_storage.json` in the Antigravity config directory |
 
-Keep your Windows user account and device protected. Do not commit, upload, or share the vault, session JSON files, or diagnostic logs without reviewing them for sensitive account information. The project does not claim to make account switching policy-proof or risk-free; use accounts you own and follow the terms that apply to your Google and Antigravity accounts.
+Keep your user account and device protected. Review vault files, session JSON and diagnostic logs for sensitive account information before sharing. Use accounts you own and follow the terms that apply to your Google and Antigravity accounts.
 
 The app's version checker may contact the npm registry and GitHub to check for updates. Quota retrieval itself is performed through the Antigravity local Language Server interface.
 
 ## Troubleshooting
 
 **The account control does not appear**  
-Reload or restart Antigravity, then run `npx antigravity-account-switcher status` (or `node bin/cli.js status`). The CDP bridge looks for `%APPDATA%\Antigravity\DevToolsActivePort`; if Antigravity does not expose that file, live UI injection and reload features may be unavailable.
+Reload or restart Antigravity, then run `node bin/cli.js status` from the checkout. On Linux, check that you launched Antigravity with `--remote-debugging-port=0` and that `DevToolsActivePort` exists in its config directory.
+
+**The Linux keyring is unavailable**
+
+Run the switcher from the same desktop D-Bus session as Antigravity and unlock the desktop keyring. Check the Python and libsecret dependencies listed above.
 
 **Quota values look stale or unavailable**  
 Open the panel and press **Refresh** while Antigravity is running. The active account is the one queried live; inactive accounts use their last saved snapshot. A failed local Language Server request can leave the latest active quota unavailable.
@@ -207,7 +213,7 @@ npm run start
 npm test
 ```
 
-The tests exercise the local profile vault and session integration. For development, use a dedicated Windows test account/profile rather than a production environment containing credentials you cannot afford to modify.
+The tests exercise the profile vault and the Linux account switch with a temporary home directory and synthetic sessions.
 
 ## License
 

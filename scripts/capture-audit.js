@@ -1,12 +1,12 @@
 import fs from 'fs';
 import path from 'path';
 import http from 'http';
+import { DEVTOOLS_PORT_PATH } from '../src/sidecar/app-paths.js';
 
 async function capture() {
-  const portFile = path.join(process.env.APPDATA || '', 'Antigravity', 'DevToolsActivePort');
-  if (!fs.existsSync(portFile)) throw new Error('DevToolsActivePort not found');
+  if (!fs.existsSync(DEVTOOLS_PORT_PATH)) throw new Error('DevToolsActivePort not found');
 
-  const [portStr] = fs.readFileSync(portFile, 'utf8').trim().split('\n');
+  const [portStr] = fs.readFileSync(DEVTOOLS_PORT_PATH, 'utf8').trim().split('\n');
   const port = parseInt(portStr, 10);
 
   const targets = await new Promise((resolve) => {

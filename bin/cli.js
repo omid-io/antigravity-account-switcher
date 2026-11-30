@@ -6,6 +6,7 @@ import { listProfiles, switchProfile, snapshotCurrentSession } from '../src/side
 import { getAllAccountsQuotaSummary } from '../src/sidecar/quota-poller.js';
 import { checkForUpdates, compareSemver, getCurrentVersion } from '../src/sidecar/update-checker.js';
 import { install, triggerLiveReload, getInstalledVersion } from '../scripts/install-plugin.js';
+import { API_BASE, readApiToken } from '../src/sidecar/api-auth.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -88,8 +89,15 @@ async function run() {
       // Test local sidecar connection
       let sidecarOnline = false;
       try {
-        const res = await fetch('http://127.0.0.1:51444/api/accounts', { signal: AbortSignal.timeout(1500) });
-        if (res.ok) sidecarOnline = true;
+        const token = readApiToken();
+        if (token) {
+          const res = await fetch(`${API_BASE}/api/accounts`, {
+            headers: { Authorization: `Bearer ${token}` },
+            redirect: 'error',
+            signal: AbortSignal.timeout(1500)
+          });
+          sidecarOnline = res.ok;
+        }
       } catch {}
 
       console.log(`Sidecar Server: ${sidecarOnline ? '🟢 ONLINE (Port 51444)' : '⚪ OFFLINE'}`);
@@ -167,28 +175,32 @@ async function run() {
       }
 
       // If sidecar is online, dispatch POST /api/switch for live Language Server restart and window reload
+      const token = readApiToken();
       let sidecarHandled = false;
       try {
-        const sidecarRes = await fetch('http://127.0.0.1:51444/api/switch', {
+        const sidecarRes = token && await fetch(`${API_BASE}/api/switch`, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
           body: JSON.stringify({ id: match.id }),
+          redirect: 'error',
           signal: AbortSignal.timeout(15000)
         });
 
-        sidecarHandled = true;
-        const data = await sidecarRes.json().catch(() => ({}));
+        if (sidecarRes) {
+          sidecarHandled = true;
+          const data = await sidecarRes.json().catch(() => ({}));
 
-        if (sidecarRes.ok) {
-          if (data.alreadyActive) {
-            console.log(`Account ${match.label} (${match.email}) is already active.`);
+          if (sidecarRes.ok) {
+            if (data.alreadyActive) {
+              console.log(`Account ${match.label} (${match.email}) is already active.`);
+            } else {
+              console.log(`Successfully switched active account to ${match.label} (${match.email}) via Sidecar (Language Server restarted & window reloaded).`);
+            }
+            return;
           } else {
-            console.log(`Successfully switched active account to ${match.label} (${match.email}) via Sidecar (Language Server restarted & window reloaded).`);
+            console.error(`Error: Switch failed on sidecar: ${data.error || sidecarRes.statusText}`);
+            process.exit(1);
           }
-          return;
-        } else {
-          console.error(`Error: Switch failed on sidecar: ${data.error || sidecarRes.statusText}`);
-          process.exit(1);
         }
       } catch (err) {
         // If the request succeeded in reaching sidecar but failed on JSON or abort

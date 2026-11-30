@@ -3,7 +3,8 @@ import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
-import { CdpBridge } from './cdp-bridge.js';
+import { CdpBridge, getRendererOrigin, panelInitExpression } from './cdp-bridge.js';
+import { API_BASE, API_HOST, API_PORT, authorizeApiRequest, createApiToken, publishApiToken } from './api-auth.js';
 import { initVault, listProfiles, switchProfile, snapshotCurrentSession, removeProfile, updateProfileLabel, syncActiveSession } from './vault-manager.js';
 import { getAllAccountsQuotaSummary, fetchActiveQuota } from './quota-poller.js';
 import { AutoSwitcher } from './auto-switcher.js';
@@ -16,15 +17,12 @@ const __dirname = path.dirname(__filename);
 const CSS_PATH = path.join(__dirname, '..', 'injector', 'modal.css');
 const UI_JS_PATH = path.join(__dirname, '..', 'injector', 'modal-ui.js');
 
-const PORT = 51444;
-const HOST = '127.0.0.1';
-
 let isSwitchingInProgress = false;
 
 /**
  * Centralized, risk-free account switch pipeline:
  * 1. Mutex guard to prevent overlapping switches
- * 2. switchProfile(targetId) to write Windows Credential Manager & update vault
+ * 2. switchProfile(targetId) to write the system credential store and update the vault
  * 3. Fast-path exit if target account is already active
  * 4. LanguageServerService/Restart RPC via CDP with awaitPromise=true & 2.5s AbortSignal timeout
  * 5. 300ms settling pause, then cdp.reloadWindow()
@@ -40,7 +38,7 @@ export async function executeAccountSwitch(targetId, cdp) {
   isSwitchingInProgress = true;
 
   try {
-    // Step 1: Write target credentials to Windows Credential Manager & update vault
+    // Step 1: Write target credentials to the system credential store and update the vault
     const switched = switchProfile(targetId);
 
     // Fast-path: Account is already active -> No restart or reload needed!
@@ -120,22 +118,27 @@ async function main() {
   // 2. Initialize CDP Bridge
   const cdp = new CdpBridge();
   const autoSwitcher = new AutoSwitcher(cdp);
+  const apiToken = createApiToken();
 
   // 3. Start local HTTP API for in-DOM UI communication
   const server = http.createServer(async (req, res) => {
-    // Enable CORS for localhost renderer
-    res.setHeader('Access-Control-Allow-Origin', '*');
-    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-
-    if (req.method === 'OPTIONS') {
-      res.writeHead(204);
+    let url;
+    try {
+      url = new URL(req.url, API_BASE);
+    } catch {
+      res.writeHead(400);
       res.end();
       return;
     }
-
-    const url = new URL(req.url, `http://${HOST}:${PORT}`);
     const pathname = url.pathname;
+
+    if (url.origin !== API_BASE) {
+      res.writeHead(400);
+      res.end();
+      return;
+    }
+    if (pathname.startsWith('/api/') &&
+        !authorizeApiRequest(req, res, apiToken, cdp.isConnected ? getRendererOrigin(cdp.pageUrl) : null)) return;
 
     let body = {};
     if (req.method === 'POST') {
@@ -222,25 +225,15 @@ async function main() {
         // 1. Snapshot current active session to ensure it is not lost
         snapshotCurrentSession();
 
-        // 2. Instruct renderer to log out and show login page
-        await cdp.evaluate(`(async () => {
-          try {
-            const csrf = window.__APP_CONFIG__?.csrfToken || '';
-            const port = window.location.port;
-            if (!port) return;
-            await fetch('https://127.0.0.1:' + port + '/exa.language_server_pb.LanguageServerService/AuthLogout', {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': csrf },
-              body: JSON.stringify({})
-            });
-            window.location.reload();
-          } catch (e) {
-            console.error('Logout error:', e);
-          }
-        })()`, false, 4000);
+        try {
+          await cdp.requestLogout();
+        } catch (error) {
+          throw new Error(`${error.message} Your current session is saved. Use Settings → Account → Sign Out, then sign in with the new account.`);
+        }
 
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: true, message: 'Logged out. Please log in with the new account.' }));
+        setTimeout(() => { void cdp.reloadWindow(); }, 300);
         return;
       }
 
@@ -303,13 +296,18 @@ async function main() {
     }
   });
 
-  server.listen(PORT, HOST, () => {
-    logger.info('sidecar', `Local API Server listening on http://${HOST}:${PORT}`);
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(API_PORT, API_HOST, resolve);
   });
+  publishApiToken(apiToken);
+  logger.info('sidecar', `Local API Server listening on ${API_BASE}`);
 
   // 4. Inject UI into renderer window
   async function injectUI() {
     try {
+      const origin = getRendererOrigin(cdp.pageUrl);
+      if (!origin) return;
       const cssContent = fs.readFileSync(CSS_PATH, 'utf8');
       const uiJsContent = fs.readFileSync(UI_JS_PATH, 'utf8');
 
@@ -317,8 +315,7 @@ async function main() {
       await cdp.evaluate(uiJsContent, false, 5000);
 
       // Initialize UI Engine with styles
-      const initExpr = `if (window.__AGY_SWITCHER__) { window.__AGY_SWITCHER__.init(${JSON.stringify(cssContent)}); }`;
-      await cdp.evaluate(initExpr, false, 5000);
+      await cdp.evaluate(panelInitExpression(cssContent, apiToken, origin), false, 5000);
 
       logger.info('sidecar', 'Successfully injected Account Switcher UI into Antigravity sidebar.');
     } catch (err) {

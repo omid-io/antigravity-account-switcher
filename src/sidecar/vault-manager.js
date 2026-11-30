@@ -1,23 +1,25 @@
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
-import { readActiveCredential, writeActiveCredential } from './cred-manager.js';
+import { APP_STORAGE_PATH } from './app-paths.js';
+import { credentialStoreName, readActiveCredential, writeActiveCredential } from './cred-manager.js';
 import { logger } from './logger.js';
 
 const VAULT_DIR = path.join(os.homedir(), '.gemini', 'antigravity-switcher', 'vault');
 const PROFILES_INDEX = path.join(VAULT_DIR, 'profiles.json');
 const SESSIONS_DIR = path.join(VAULT_DIR, 'sessions');
-const APP_STORAGE_PATH = path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'Antigravity', 'app_storage.json');
+const LOGIN_USERNAME = 'agy.onboarding.lastLoginUsername';
+const LEGACY_LOGIN_USERNAME = 'jetski.onboarding.lastLoginUsername';
 
 /**
  * Initializes the Vault directory and registers the current active account if empty.
  */
 export function initVault() {
   if (!fs.existsSync(VAULT_DIR)) {
-    fs.mkdirSync(VAULT_DIR, { recursive: true });
+    fs.mkdirSync(VAULT_DIR, { recursive: true, mode: 0o700 });
   }
   if (!fs.existsSync(SESSIONS_DIR)) {
-    fs.mkdirSync(SESSIONS_DIR, { recursive: true });
+    fs.mkdirSync(SESSIONS_DIR, { recursive: true, mode: 0o700 });
   }
 
   let index = [];
@@ -46,7 +48,7 @@ export function initVault() {
     };
     
     if (cred) {
-      fs.writeFileSync(path.join(SESSIONS_DIR, `${initialId}.json`), JSON.stringify(cred, null, 2), 'utf8');
+      fs.writeFileSync(path.join(SESSIONS_DIR, `${initialId}.json`), JSON.stringify(cred, null, 2), { mode: 0o600 });
     }
     index.push(profile);
     fs.writeFileSync(PROFILES_INDEX, JSON.stringify(index, null, 2), 'utf8');
@@ -62,7 +64,7 @@ function getActiveEmailFromAppStorage() {
   if (!fs.existsSync(APP_STORAGE_PATH)) return null;
   try {
     const data = JSON.parse(fs.readFileSync(APP_STORAGE_PATH, 'utf8'));
-    return data['jetski.onboarding.lastLoginUsername'] || null;
+    return data[LOGIN_USERNAME] || data[LEGACY_LOGIN_USERNAME] || null;
   } catch {
     return null;
   }
@@ -75,7 +77,9 @@ function updateAppStorageEmail(email) {
   if (!fs.existsSync(APP_STORAGE_PATH) || !email) return false;
   try {
     const data = JSON.parse(fs.readFileSync(APP_STORAGE_PATH, 'utf8'));
-    data['jetski.onboarding.lastLoginUsername'] = email;
+    const keys = [LOGIN_USERNAME, LEGACY_LOGIN_USERNAME].filter(key => Object.hasOwn(data, key));
+    if (!keys.length) keys.push(process.platform === 'linux' ? LOGIN_USERNAME : LEGACY_LOGIN_USERNAME);
+    for (const key of keys) data[key] = email;
     fs.writeFileSync(APP_STORAGE_PATH, JSON.stringify(data, null, 2), 'utf8');
     return true;
   } catch (err) {
@@ -85,7 +89,7 @@ function updateAppStorageEmail(email) {
 }
 
 /**
- * Automatically synchronizes the currently active Windows session with the vault:
+ * Automatically synchronizes the currently active session with the vault:
  * 1. If active credential exists and is NOT in profiles.json, adds it as a new profile and saves its session.
  * 2. If it is already in profiles.json, ensures isActive=true and updates its session file with latest tokens.
  */
@@ -110,7 +114,7 @@ export function syncActiveSession() {
     const existing = index[existingIndex];
     // Save fresh tokens to session file
     try {
-      fs.writeFileSync(path.join(SESSIONS_DIR, `${existing.id}.json`), JSON.stringify(cred, null, 2), 'utf8');
+      fs.writeFileSync(path.join(SESSIONS_DIR, `${existing.id}.json`), JSON.stringify(cred, null, 2), { mode: 0o600 });
     } catch {}
 
     // Ensure active flag is accurate
@@ -145,7 +149,7 @@ export function syncActiveSession() {
     index.push(newProfile);
 
     try {
-      fs.writeFileSync(path.join(SESSIONS_DIR, `${newId}.json`), JSON.stringify(cred, null, 2), 'utf8');
+      fs.writeFileSync(path.join(SESSIONS_DIR, `${newId}.json`), JSON.stringify(cred, null, 2), { mode: 0o600 });
       fs.writeFileSync(PROFILES_INDEX, JSON.stringify(index, null, 2), 'utf8');
       console.log(`[vault-manager] Successfully saved new account ${newId} (${activeEmail})`);
     } catch (err) {
@@ -182,7 +186,7 @@ export function snapshotCurrentSession(label) {
   initVault();
   const cred = readActiveCredential();
   if (!cred) {
-    throw new Error('No active Google session found in Windows Credential Manager.');
+    throw new Error(`No active Google session found in ${credentialStoreName}.`);
   }
 
   const email = cred.id_token_email || getActiveEmailFromAppStorage() || 'account@google.com';
@@ -212,7 +216,7 @@ export function snapshotCurrentSession(label) {
     index.forEach(p => { if (p.id !== id) p.isActive = false; });
   }
 
-  fs.writeFileSync(path.join(SESSIONS_DIR, `${id}.json`), JSON.stringify(cred, null, 2), 'utf8');
+  fs.writeFileSync(path.join(SESSIONS_DIR, `${id}.json`), JSON.stringify(cred, null, 2), { mode: 0o600 });
   fs.writeFileSync(PROFILES_INDEX, JSON.stringify(index, null, 2), 'utf8');
 
   return profile;
@@ -324,10 +328,10 @@ export function switchProfile(targetId) {
       const activeCredEmail = (currentCred.id_token_email || '').trim().toLowerCase();
       const currentActiveEmail = (currentActive.email || '').trim().toLowerCase();
       if (currentActiveEmail && activeCredEmail === currentActiveEmail) {
-        fs.writeFileSync(path.join(SESSIONS_DIR, `${currentActive.id}.json`), JSON.stringify(currentCred, null, 2), 'utf8');
+        fs.writeFileSync(path.join(SESSIONS_DIR, `${currentActive.id}.json`), JSON.stringify(currentCred, null, 2), { mode: 0o600 });
         logger.info('vault-manager', `Updated session backup for outgoing profile: ${currentActive.email}`);
       } else {
-        logger.warn('vault-manager', `Skipped session backup for outgoing profile ${currentActive.email} because active Windows credential belongs to "${activeCredEmail || 'unknown'}"`);
+        logger.warn('vault-manager', `Skipped session backup for outgoing profile ${currentActive.email} because the active credential belongs to "${activeCredEmail || 'unknown'}"`);
       }
     }
   }
@@ -335,11 +339,10 @@ export function switchProfile(targetId) {
   // 2. Load target session
   const targetCred = JSON.parse(fs.readFileSync(sessionFile, 'utf8'));
 
-  // 3. Write target session to Windows Credential Manager
+  // 3. Write target session to the system credential store
   const written = writeActiveCredential(targetCred, 'antigravity');
   if (!written) {
-    logger.error('vault-manager', 'Failed to write target session to Windows Credential Manager');
-    throw new Error('Failed to write target session to Windows Credential Manager.');
+    throw new Error(`Failed to write target session to ${credentialStoreName}.`);
   }
 
   // 4. Update app_storage.json with new email

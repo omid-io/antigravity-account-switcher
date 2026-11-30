@@ -9,7 +9,7 @@
   <p>
     <a href="https://github.com/omid-io/antigravity-account-switcher"><img src="https://img.shields.io/github/last-commit/omid-io/antigravity-account-switcher?style=flat-square&label=آخرین%20کامیت" alt="Last commit" /></a>
     <a href="https://github.com/omid-io/antigravity-account-switcher/blob/master/LICENSE"><img src="https://img.shields.io/github/license/omid-io/antigravity-account-switcher?style=flat-square" alt="MIT License" /></a>
-    <img src="https://img.shields.io/badge/سیستم%20عامل-ویندوز-0078D6?style=flat-square&logo=windows11&logoColor=white" alt="Windows" />
+    <img src="https://img.shields.io/badge/Platform-Windows%20%7C%20Linux-0078D6?style=flat-square" alt="ویندوز و لینوکس" />
     <img src="https://img.shields.io/badge/Node.js-22.4%2B-339933?style=flat-square&logo=nodedotjs&logoColor=white" alt="Node.js 22.4 or newer" />
   </p>
   <p>
@@ -25,7 +25,7 @@
 
 ## ⚡ این ابزار چه کاری انجام می‌دهد؟
 
-**Antigravity Account Switcher** یک افزونه و سایدکار اختصاصی ویندوز برای نرم‌افزار Google Antigravity Desktop است. این افزونه یک پنل شیشه‌ای و مدرن را مستقیماً به سایدبار نرم‌افزار تزریق می‌کند، سشن‌های رسمی گوگل شما را به شکل امن ذخیره می‌سازد و به شما اجازه می‌دهد بدون نیاز به باز کردن پنجره‌های جداگانه یا لاگین مجدد خسته‌کننده، اکانت فعال خود را با ۱ کلیک تغییر دهید.
+**Antigravity Account Switcher** افزونه‌ای برای مدیریت حساب‌های Google Antigravity Desktop در ویندوز و لینوکس است. از پنل داخل برنامه می‌توانید نشست حساب‌ها را ذخیره کنید و حساب فعال را تغییر دهید.
 
 <div align="center">
   <img src="assets/preview.webp" alt="پیش‌نمایش پنل سوئیچر اکانت در آنتی‌گرویتی" width="85%" style="max-width: 720px;" />
@@ -35,7 +35,7 @@
 یک سرویس سایدکار سبک Node.js از طریق پروتکل رسمی Chrome DevTools Protocol (CDP) به رندرر آنتی‌گرویتی متصل می‌شود. این سرویس والت سشن‌ها را هماهنگ می‌کند، سهمیه‌ها را مستقیماً از طریق Language Server داخلی خودِ برنامه استعلام می‌نماید و در صورت اتمام سهمیه، امکان جابه‌جایی خودکار به اکانت‌های رزرو را فراهم می‌کند.
 
 > [!IMPORTANT]
-> این نسخه برای **ویندوز ۱۰ و ۱۱** توسعه یافته است و کرنشال‌ها را مستقیماً از طریق **Windows Credential Manager** و مسیرهای رسمی `%APPDATA%` مدیریت می‌کند.
+> نشست فعال در ویندوز از طریق **Windows Credential Manager** و در لینوکس از طریق **Secret Service** مدیریت می‌شود.
 
 ---
 
@@ -45,7 +45,7 @@
 | :--- | :--- |
 | **پنل درون‌برنامه‌ای (In-App)** | تعبیه مستقیم دکمه جابه‌جایی درست روبه‌روی آیکون Settings بدون ترک محیط کدنویسی. |
 | **والت محلی سشن‌ها** | ذخیره امن اسنپ‌شات سشن‌های گوگل، نام‌گذاری پروفایل‌ها و مدیریت آنها بدون پراکسی. |
-| **سوئیچ ایمن و ۱-کلیک** | انتخاب اکانت، آپدیت اتمیک کرنشال ویندوز و ریلود نرم رندرر در کمتر از ۲ ثانیه. |
+| **تعویض حساب** | انتخاب حساب، به‌روزرسانی نشست در کلیددان سیستم و بارگیری دوبارهٔ پنجره در صورت اتصال سایدکار. |
 | **تلمتری زنده سهمیه‌ها** | نمایش درصد باقیمانده سهمیه ۵ ساعته و استخر هفتگی به همراه تایمر دقیق ریست. |
 | **سوئیچ هوشمند (Auto-Switch)** | چرخش خودکار به اکانت با بیشترین سهمیه به محض دریافت ارور اتمام سهمیه (HTTP 429). |
 | **خط فرمان (CLI)** | دستورات سریع ترمینال برای مشاهده اکانت‌ها، سوئیچ با ایمیل، بکاپ و بررسی آپدیت. |
@@ -82,8 +82,14 @@ npm run install-plugin
 
 این دستور افزونه را در مسیر زیر لینک و مستقر می‌کند:
 ```text
-%USERPROFILE%\.gemini\config\plugins\antigravity-account-switcher
+~/.gemini/config/plugins/antigravity-account-switcher
 ```
+
+### پیش‌نیازهای لینوکس
+
+Antigravity Desktop، نسخهٔ ۲۲٫۴ یا جدیدتر Node.js، پایتون ۳ با PyGObject و بستهٔ introspection برای libsecret، و یک کلیددان بازِ Secret Service لازم است. در دبیان و اوبونتو بسته‌ها را با دستور `sudo apt install python3-gi gir1.2-secret-1` نصب کنید.
+
+برای نمایش پنل، Antigravity را کامل ببندید و با دستور `/path/to/antigravity --remote-debugging-port=0` دوباره اجرا کنید. اگر سایدکار خودکار شروع نشد، در پوشهٔ سورس `npm start` را اجرا کنید.
 
 جهت حذف کامل افزونه:
 ```powershell
@@ -126,7 +132,7 @@ flowchart TD
     A[رندرر دسکتاپ Antigravity] <-->|پروتکل Chrome DevTools| B[سایدکار Node.js]
     B <-->|API محلی :51444| C[پنل اکانت تزریق‌شده]
     B --> D[مدیر والت سشن‌ها]
-    D --> E[Windows Credential Manager]
+    D --> E[کلیددان سیستم]
     D --> F[فایل‌های محلی پروفایل]
     B --> G[استعلام‌گر سهمیه]
     G <-->|RPC محلی Language Server| A
@@ -145,8 +151,8 @@ flowchart TD
 | :--- | :--- |
 | ایندکس پروفایل‌ها | `~/.gemini/antigravity-switcher/vault/profiles.json` |
 | اسنپ‌شات سشن‌های ذخیره شده | `~/.gemini/antigravity-switcher/vault/sessions/` |
-| سشن فعال جاری ویندوز | Windows Credential Manager — `LegacyGeneric:target=gemini:antigravity` |
-| متادیتای ایمیل فعال | `%APPDATA%\Antigravity\app_storage.json` |
+| نشست فعال | Windows Credential Manager (`LegacyGeneric:target=gemini:antigravity`) یا Linux Secret Service (`service=gemini` و `username=antigravity`) |
+| متادیتای ایمیل فعال | فایل `app_storage.json` در `%APPDATA%\Antigravity` در ویندوز یا `${XDG_CONFIG_HOME:-$HOME/.config}/Antigravity` در لینوکس |
 
 ---
 
