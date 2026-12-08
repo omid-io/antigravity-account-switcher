@@ -61,31 +61,6 @@ test('switchProfile returns fast-path alreadyActive when switching to active acc
   assert.equal(res.id, active.id);
 });
 
-test('Auto-switcher candidate filter strictly checks 5-hour and weekly quotas > 10% and ready status', () => {
-  const mockAccounts = [
-    { id: '1', isActive: true, fiveHourPercent: 100, weeklyPercent: 100, needsRelogin: false, status: 'ready' },
-    { id: '2', isActive: false, fiveHourPercent: 50, weeklyPercent: 4, needsRelogin: false, status: 'ready' }, // Weekly too low (4%)
-    { id: '3', isActive: false, fiveHourPercent: 5, weeklyPercent: 90, needsRelogin: false, status: 'ready' }, // 5h too low (5%)
-    { id: '4', isActive: false, fiveHourPercent: 80, weeklyPercent: 80, needsRelogin: true, status: 'needs_relogin' }, // Needs relogin
-    { id: '5', isActive: false, fiveHourPercent: 80, weeklyPercent: 80, needsRelogin: false, status: 'cooldown' }, // Not ready
-    { id: '6', isActive: false, fiveHourPercent: 70, weeklyPercent: 60, needsRelogin: false, status: 'ready' }, // Eligible!
-    { id: '7', isActive: false, fiveHourPercent: 90, weeklyPercent: 70, needsRelogin: false, status: 'ready' }  // Eligible & best!
-  ];
-
-  const candidates = mockAccounts
-    .filter(a => !a.isActive && a.fiveHourPercent > 10 && a.weeklyPercent > 10 && !a.needsRelogin && a.status === 'ready')
-    .sort((a, b) => {
-      if (b.fiveHourPercent !== a.fiveHourPercent) {
-        return b.fiveHourPercent - a.fiveHourPercent;
-      }
-      return b.weeklyPercent - a.weeklyPercent;
-    });
-
-  assert.equal(candidates.length, 2, 'Only accounts 6 and 7 should be eligible');
-  assert.equal(candidates[0].id, '7', 'Account 7 has highest 5h percent');
-  assert.equal(candidates[1].id, '6', 'Account 6 is second');
-});
-
 test('getAllAccountsQuotaSummary accurately classifies accounts with exhausted weekly quota as cooldown', async () => {
   const { getAllAccountsQuotaSummary } = await import('../src/sidecar/quota-poller.js');
   const summary = await getAllAccountsQuotaSummary();
@@ -98,5 +73,24 @@ test('getAllAccountsQuotaSummary accurately classifies accounts with exhausted w
       }
     }
   });
+});
+
+test('getAllAccountsQuotaSummary exposes reset timestamps for offline UI countdowns', async () => {
+  const { getAllAccountsQuotaSummary } = await import('../src/sidecar/quota-poller.js');
+  const summary = await getAllAccountsQuotaSummary();
+  assert.ok(Array.isArray(summary));
+  summary.forEach(acc => {
+    assert.ok('fiveHourResetTime' in acc, 'Summary should expose fiveHourResetTime');
+    assert.ok('weeklyResetTime' in acc, 'Summary should expose weeklyResetTime');
+  });
+});
+
+test('protectSessionData and unprotectSessionData round-trip cleanly', async () => {
+  const { protectSessionData, unprotectSessionData } = await import('../src/sidecar/cred-manager.js');
+  const sample = { id_token_email: 'cross@platform.test', token: { refresh_token: '1//test-token' } };
+  const envelope = protectSessionData(sample);
+  assert.ok(envelope && (envelope.enc === 'dpapi' || envelope.enc === 'aes-256-gcm'));
+  const restored = unprotectSessionData(envelope);
+  assert.deepEqual(restored, sample);
 });
 

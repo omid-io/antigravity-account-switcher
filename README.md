@@ -44,29 +44,23 @@ A lightweight Node.js sidecar connects to the Antigravity renderer through the C
 | **In-app account panel** | An account launcher and dashboard injected into the Antigravity desktop renderer. |
 | **Local account vault** | Save session snapshots, keep multiple account profiles, and rename or remove saved profiles. |
 | **Confirmed account switching** | Select a saved account, confirm the change, update the local credential, and request a Language Server restart and renderer reload when CDP is available. |
-| **Quota overview** | View the available 5-hour and weekly quota buckets, plan information, and reset countdowns. |
-| **Optional auto-switch** | When enabled, react to detected HTTP 429 / quota-exhaustion signals and select an eligible standby account. |
+| **Quota overview** | View the available 5-hour and weekly quota buckets, plan information, and live offline reset countdowns. |
+| **Offline reset & countdowns** | Inactive accounts are never polled externally; their remaining percentages and reset timestamps are tracked locally and automatically refill to 100% once the stored UTC reset time passes. |
 | **CLI** | List accounts, switch by email or ID, snapshot the current session, inspect status, view logs, and check for updates. |
-| **No model-traffic proxy** | The project does not implement a third-party proxy for model requests; quota reads use Antigravity's local Language Server interface. |
+| **No model-traffic proxy** | The project does not implement a third-party proxy for model requests; quota reads use Antigravity's local Language Server interface exclusively for the active account. |
 
 ### A note about quota data
 
-The active account is queried through Antigravity's local Language Server RPC when the panel refreshes. Saved inactive accounts are displayed from their **most recently stored quota snapshot**; their values are not independently refreshed while they are inactive. The panel refreshes on open, on demand, and periodically while it remains open.
-
-### How auto-switch works
-
-Auto-switch is **off by default**. When enabled, the CDP bridge watches renderer console messages and network responses for quota-exhaustion signals such as `429`, `quota exceeded`, or `resource_exhausted`. It then considers inactive profiles marked `ready` with more than 10% remaining in **both** the 5-hour and weekly buckets, excluding accounts that need re-authentication. The account with the highest 5-hour remainder is preferred, with weekly remainder used as the tie-breaker.
-
-This is best-effort event detection, not a guarantee that every quota error will be detected or that a request will always continue uninterrupted. The toggle is runtime state and returns to off when the sidecar restarts.
+Only the **active account** is queried through Antigravity's local Language Server RPC when you open the panel or right before switching away from it. Saved inactive accounts are **never** polled online; they display their last recorded snapshot and automatically compute countdowns and `100%` refills offline using stored UTC reset timestamps.
 
 ## Quick start
 
 ### Requirements
 
-- Windows 10 or Windows 11.
+- **Windows 10 / 11**, **macOS**, or **Linux** (with `secret-tool` / Secret Service).
 - Google Antigravity Desktop installed and signed in at least once.
 - Node.js **22.4+ recommended** for stable built-in WebSocket support used by the CDP bridge. `package.json` currently declares `node >=18`, but older Node versions may require the experimental WebSocket flag or may not support the CDP connection as expected.
-- PowerShell and access to the current Windows user's Credential Manager.
+- On Windows: PowerShell and access to the current Windows user's Credential Manager. On macOS: built-in `security` Keychain CLI. On Linux: `secret-tool` (`libsecret-tools`).
 
 ### Option 1: 1-Line Native Windows PowerShell (Recommended — Zero Dependency)
 
@@ -125,10 +119,9 @@ npm run uninstall-plugin
 ## Using the switcher
 
 1. Open Antigravity and locate the circular account-switcher control in the sidebar area (positioned directly opposite the **Settings** gear icon).
-2. Open the panel to review the active account and saved profiles. Use **Refresh** to request an updated quota snapshot.
+2. Open the panel to review the active account (automatically updated from local Language Server) and saved profiles (tracked offline with live countdowns).
 3. Choose **Add Account** to snapshot the current session and start the Google sign-in flow for another account. Complete sign-in inside Antigravity.
-4. To change accounts, select a saved profile and confirm the switch. When the CDP bridge is connected, the sidecar also requests a Language Server restart and reloads the Antigravity renderer.
-5. Turn on **Auto-Switch** only when you explicitly want the sidecar to react to detected quota-exhaustion events.
+4. To change accounts, select a saved profile and confirm the switch. The sidecar captures the outgoing account's latest quota locally, swaps the OS keyring session, restarts the Language Server, and reloads the renderer. If the target session is missing or expired, it automatically redirects to the Antigravity login flow so you can re-authenticate seamlessly.
 
 > **One active account at a time:** this project switches the active session in one Antigravity installation. It does not run multiple isolated Antigravity sessions concurrently or combine account quotas.
 
@@ -157,27 +150,25 @@ flowchart TD
     A[Antigravity Desktop Renderer] <-->|Chrome DevTools Protocol| B[Node.js Sidecar]
     B <-->|Local HTTP API :51444| C[Injected Account Panel]
     B --> D[Vault Manager]
-    D --> E[Windows Credential Manager]
-    D --> F[Local JSON Profile Vault]
+    D --> E[OS Keyring: WinCred / Keychain / Secret Service]
+    D --> F[Encrypted Session Vault]
     B --> G[Quota Poller]
     G <-->|Local Language Server RPC| A
-    B --> H[Auto-Switcher]
-    A -->|Console / Network quota signals| H
 ```
 
 The sidecar exposes its local API on `127.0.0.1:51444`. The CDP bridge discovers Antigravity's `DevToolsActivePort` file under `%APPDATA%\Antigravity` and connects to the renderer's WebSocket debugger endpoint.
 
 ## Security and data
 
-> [!WARNING]
-> **Saved session snapshots are stored as plain JSON files and are not encrypted by this application.** Treat the vault as highly sensitive credential material.
+> [!NOTE]
+> **3-Tier Cross-Platform Session Protection:** Saved session files in `~/.gemini/antigravity-switcher/vault/sessions/` are encrypted using **Windows DPAPI** (`CurrentUser`) on Windows, or **AES-256-GCM** (with a `0600` local key) on macOS/Linux, with a non-blocking plaintext fallback if OS encryption is unavailable.
 
 | Data | Location |
 | --- | --- |
 | Profile index | `~/.gemini/antigravity-switcher/vault/profiles.json` |
 | Saved session snapshots | `~/.gemini/antigravity-switcher/vault/sessions/` |
-| Active Antigravity credential | Windows Credential Manager — `LegacyGeneric:target=gemini:antigravity` |
-| Active account email metadata | `%APPDATA%\Antigravity\app_storage.json` |
+| Active Antigravity credential | OS Keyring (`LegacyGeneric:target=gemini:antigravity` on Windows, `gemini:antigravity` on macOS Keychain / Linux Secret Service) |
+| Active account email metadata | `%APPDATA%\Antigravity\app_storage.json` (Windows), `~/Library/Application Support/Antigravity/app_storage.json` (macOS), `~/.config/Antigravity/app_storage.json` (Linux) |
 
 Keep your Windows user account and device protected. Do not commit, upload, or share the vault, session JSON files, or diagnostic logs without reviewing them for sensitive account information. The project does not claim to make account switching policy-proof or risk-free; use accounts you own and follow the terms that apply to your Google and Antigravity accounts.
 
@@ -189,13 +180,10 @@ The app's version checker may contact the npm registry and GitHub to check for u
 Reload or restart Antigravity, then run `npx antigravity-account-switcher status` (or `node bin/cli.js status`). The CDP bridge looks for `%APPDATA%\Antigravity\DevToolsActivePort`; if Antigravity does not expose that file, live UI injection and reload features may be unavailable.
 
 **Quota values look stale or unavailable**  
-Open the panel and press **Refresh** while Antigravity is running. The active account is the one queried live; inactive accounts use their last saved snapshot. A failed local Language Server request can leave the latest active quota unavailable.
+Open the panel while Antigravity is running to refresh the active account from the local Language Server. Inactive accounts update automatically offline once their stored UTC reset timestamps elapse.
 
 **The CLI changed the credential but the UI still shows the old account**  
 Check that the sidecar is online with `npx antigravity-account-switcher status`. If the CDP connection is unavailable, restart or reload Antigravity manually after switching.
-
-**Auto-switch did not find a standby profile**  
-The candidate needs to be inactive, in `ready` status, not marked for re-login, and above 10% in both quota buckets. Auto-switch must also be enabled in the panel.
 
 ## Development
 

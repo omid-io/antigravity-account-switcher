@@ -21,6 +21,73 @@ export class CdpBridge extends EventEmitter {
     this.isConnected = false;
     this.isConnecting = false;
     this.reconnectTimer = null;
+    this.bootClients = new Set();
+    this.bootEvalPending = new Map();
+    this.bootEvalId = 1;
+  }
+
+  hasBootTransport() {
+    return this.bootClients.size > 0;
+  }
+
+  registerBootClient(res) {
+    const wasConnected = this.isConnected;
+    this.bootClients.add(res);
+    this.isConnected = true;
+
+    res.on('close', () => {
+      this.bootClients.delete(res);
+      if (this.bootClients.size === 0 && (!this.ws || this.ws.readyState !== WebSocket.OPEN)) {
+        this.isConnected = false;
+        this.flushBootEvalPending('Bootloader SSE disconnected');
+        this.emit('disconnected');
+      }
+    });
+
+    if (!wasConnected) {
+      logger.info('cdp-bridge', 'Connected to Antigravity window via ASAR Bootloader');
+      this.emit('connected', { via: 'bootloader' });
+    }
+  }
+
+  sendBootEvent(eventName, payload = {}) {
+    if (this.bootClients.size === 0) return false;
+    const frame = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+    for (const res of Array.from(this.bootClients)) {
+      try {
+        res.write(frame);
+      } catch {
+        this.bootClients.delete(res);
+      }
+    }
+    return this.bootClients.size > 0;
+  }
+
+  flushBootEvalPending(reason) {
+    for (const [id, entry] of this.bootEvalPending.entries()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error(reason));
+    }
+    this.bootEvalPending.clear();
+  }
+
+  resolveBootEval({ id, result, error }) {
+    const entry = this.bootEvalPending.get(id);
+    if (!entry) return false;
+    this.bootEvalPending.delete(id);
+    clearTimeout(entry.timer);
+    if (error) {
+      entry.reject(new Error(error));
+    } else {
+      entry.resolve(result);
+    }
+    return true;
+  }
+
+  notifyBootPageLoaded(url = '') {
+    if (url) this.pageUrl = url;
+    this.isConnected = true;
+    this.emit('event', { method: 'Page.loadEventFired', params: { url } });
   }
 
   /**
@@ -62,6 +129,10 @@ export class CdpBridge extends EventEmitter {
    * Connects to the main renderer via WebSocket.
    */
   async connect() {
+    if (this.hasBootTransport()) {
+      this.isConnected = true;
+      return true;
+    }
     if (this.isConnected && this.ws?.readyState === WebSocket.OPEN) {
       return true;
     }
@@ -185,11 +256,12 @@ export class CdpBridge extends EventEmitter {
   }
 
   scheduleReconnect() {
-    if (this.reconnectTimer) return;
+    if (this.reconnectTimer || this.hasBootTransport()) return;
+    const delay = this.getDevToolsPort() ? 2000 : 10000;
     this.reconnectTimer = setTimeout(async () => {
       this.reconnectTimer = null;
       await this.connect();
-    }, 2000);
+    }, delay);
   }
 
   /**
@@ -232,15 +304,46 @@ export class CdpBridge extends EventEmitter {
    * @returns {Promise<any>} Evaluated value
    */
   async evaluate(expression, awaitPromise = true, timeoutMs = 8000) {
-    if (!this.isConnected) {
-      await this.connect();
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      const result = await this.send('Runtime.evaluate', {
+        expression,
+        awaitPromise,
+        returnByValue: true
+      }, timeoutMs);
+      return result?.result?.value;
     }
-    const result = await this.send('Runtime.evaluate', {
-      expression,
-      awaitPromise,
-      returnByValue: true
-    }, timeoutMs);
-    return result?.result?.value;
+
+    if (this.hasBootTransport()) {
+      const id = `ev_${this.bootEvalId++}`;
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          if (this.bootEvalPending.has(id)) {
+            this.bootEvalPending.delete(id);
+            reject(new Error(`Bootloader eval timed out after ${timeoutMs}ms`));
+          }
+        }, timeoutMs);
+
+        this.bootEvalPending.set(id, { resolve, reject, timer });
+        const sent = this.sendBootEvent('eval', { id, expr: expression, awaitPromise });
+        if (!sent) {
+          this.bootEvalPending.delete(id);
+          clearTimeout(timer);
+          reject(new Error('No active bootloader SSE client'));
+        }
+      });
+    }
+
+    await this.connect();
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      const result = await this.send('Runtime.evaluate', {
+        expression,
+        awaitPromise,
+        returnByValue: true
+      }, timeoutMs);
+      return result?.result?.value;
+    }
+
+    throw new Error('No active Antigravity window bridge (neither Bootloader nor CDP)');
   }
 
   /**
@@ -248,6 +351,9 @@ export class CdpBridge extends EventEmitter {
    */
   async reloadWindow() {
     logger.info('cdp-bridge', 'Triggering Antigravity window reload...');
+    if (this.hasBootTransport() && (!this.ws || this.ws.readyState !== WebSocket.OPEN)) {
+      return this.sendBootEvent('reload', { ts: Date.now() });
+    }
     try {
       await this.evaluate('window.location.reload()', false, 3000);
       return true;

@@ -1,6 +1,6 @@
 param (
     [Parameter(Mandatory=$true)]
-    [ValidateSet("read", "write", "delete")]
+    [ValidateSet("read", "write", "delete", "protect", "unprotect")]
     [string]$Action,
 
     [string]$Target = "LegacyGeneric:target=gemini:antigravity",
@@ -113,5 +113,33 @@ switch ($Action) {
     "delete" {
         $result = [WinCred]::Delete($Target)
         Write-Output $result
+    }
+    "protect" {
+        if (-not $Base64Payload) {
+            Write-Error "Base64Payload is required for protect"
+            exit 1
+        }
+        Add-Type -AssemblyName System.Security
+        $plainBytes = [System.Convert]::FromBase64String($Base64Payload)
+        $encBytes = [System.Security.Cryptography.ProtectedData]::Protect(
+            $plainBytes,
+            $null,
+            [System.Security.Cryptography.DataProtectionScope]::CurrentUser
+        )
+        [System.Convert]::ToBase64String($encBytes)
+    }
+    "unprotect" {
+        if (-not $Base64Payload) {
+            Write-Error "Base64Payload is required for unprotect"
+            exit 1
+        }
+        Add-Type -AssemblyName System.Security
+        $encBytes = [System.Convert]::FromBase64String($Base64Payload)
+        $plainBytes = [System.Security.Cryptography.ProtectedData]::Unprotect(
+            $encBytes,
+            $null,
+            [System.Security.Cryptography.DataProtectionScope]::CurrentUser
+        )
+        [System.Convert]::ToBase64String($plainBytes)
     }
 }

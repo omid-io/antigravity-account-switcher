@@ -3,6 +3,7 @@ import path from 'path';
 import os from 'os';
 import http from 'http';
 import { fileURLToPath } from 'url';
+import { installBootloaderToAsar } from '../src/sidecar/asar-healer.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -137,10 +138,24 @@ export async function install({ silent = false } = {}) {
 
   copyDirRecursive(ROOT_DIR, TARGET_DIR);
 
+  let healResult = null;
+  try {
+    healResult = installBootloaderToAsar({
+      bootCode: fs.readFileSync(path.join(TARGET_DIR, 'src', 'sidecar', 'agy-switcher-boot.js'), 'utf8'),
+    });
+  } catch (err) {
+    if (!silent) console.warn('⚠️  ASAR bootloader check skipped:', err.message);
+  }
+
   const reloaded = await triggerLiveReload();
   if (!silent) {
     if (reloaded) {
       console.log('⚡ Live hot-reload triggered directly in Antigravity window!');
+    }
+    if (healResult?.healed) {
+      console.log(`🔧 ASAR Bootloader installed (${healResult.status}). Restart Antigravity once to activate.`);
+    } else if (healResult?.status === 'active') {
+      console.log('🛡️  ASAR Bootloader is active and up-to-date.');
     }
   }
   return true;

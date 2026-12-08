@@ -1,4 +1,4 @@
-import { listProfiles, updateProfileQuota } from './vault-manager.js';
+import { listProfiles, updateProfileQuota, saveProfiles } from './vault-manager.js';
 
 /**
  * Calculates human-friendly countdown until resetTime.
@@ -15,7 +15,7 @@ export function calculateResetCountdown(resetTimeIso) {
   const now = new Date();
   const diffMs = resetDate.getTime() - now.getTime();
 
-  if (diffMs <= 0) {
+  if (!Number.isFinite(diffMs) || diffMs <= 0) {
     return { text: 'Ready (Refilled)', isExpired: true, minutesLeft: 0 };
   }
 
@@ -67,7 +67,7 @@ export async function fetchActiveQuota(cdp) {
         const u = statusData.userStatus || {};
 
         if (!statusRes.ok || (!u.email && statusData.error)) {
-          return { error: 'Failed to retrieve active session', needsRelogin: true };
+          return { error: 'Failed to retrieve active session', needsRelogin: false };
         }
 
         // 2. Fetch Official Quota Summary (Gemini Weekly & 5-Hour rolling buckets)
@@ -86,7 +86,7 @@ export async function fetchActiveQuota(cdp) {
           });
           if (quotaRes.ok) {
             const quotaData = await quotaRes.json();
-            const groups = quotaData.response?.groups || [];
+            const groups = quotaData.groups || quotaData.response?.groups || [];
             // Primary group is Gemini Models (or first group)
             const geminiGroup = groups.find(g => g.displayName && g.displayName.includes('Gemini')) || groups[0];
             if (geminiGroup && geminiGroup.buckets) {
@@ -204,10 +204,12 @@ export async function fetchActiveQuota(cdp) {
 
 /**
  * Returns formatted quota summary for all vaulted profiles with dual limits (5-Hour & Weekly).
+ * Refreshes ONLY the active account from Antigravity's local LanguageServer (zero external API calls)
+ * and persists offline resets when stored reset timestamps have elapsed.
  * @param {import('./cdp-bridge.js').CdpBridge} [cdp] 
  */
 export async function getAllAccountsQuotaSummary(cdp) {
-  // If CDP is available, ensure connection and refresh active account quota live
+  // If CDP is available, ensure connection and refresh active account quota locally
   if (cdp) {
     if (!cdp.isConnected && !cdp.isConnecting) {
       try {
@@ -222,21 +224,46 @@ export async function getAllAccountsQuotaSummary(cdp) {
   }
 
   const profiles = listProfiles();
-  return profiles.map(p => {
+  let persistedResetChanged = false;
+
+  const summary = profiles.map(p => {
     // 5-Hour Limit
     let fiveHourFraction = typeof p.fiveHourQuota === 'number' ? p.fiveHourQuota : (typeof p.lastQuota === 'number' ? p.lastQuota : 1.0);
-    const fiveHourReset = p.fiveHourResetTime || p.resetTime;
+    let fiveHourReset = p.fiveHourResetTime || p.resetTime || null;
     const fiveHourCountdown = calculateResetCountdown(fiveHourReset);
-    if (fiveHourCountdown.isExpired && fiveHourReset && fiveHourFraction < 1.0) {
-      fiveHourFraction = 1.0;
+    if (fiveHourCountdown.isExpired && fiveHourReset) {
+      if (fiveHourFraction < 1.0) {
+        fiveHourFraction = 1.0;
+        p.fiveHourQuota = 1.0;
+        p.lastQuota = 1.0;
+        persistedResetChanged = true;
+      }
+      if (p.fiveHourResetTime || p.resetTime || p.fiveHourDesc) {
+        p.fiveHourResetTime = null;
+        p.resetTime = null;
+        p.fiveHourDesc = '';
+        fiveHourReset = null;
+        persistedResetChanged = true;
+      }
     }
     const fiveHourPercent = Math.round(fiveHourFraction * 100);
 
     // Weekly Limit
     let weeklyFraction = typeof p.weeklyQuota === 'number' ? p.weeklyQuota : 1.0;
-    const weeklyCountdown = calculateResetCountdown(p.weeklyResetTime);
-    if (weeklyCountdown.isExpired && p.weeklyResetTime && weeklyFraction < 1.0) {
-      weeklyFraction = 1.0;
+    let weeklyReset = p.weeklyResetTime || null;
+    const weeklyCountdown = calculateResetCountdown(weeklyReset);
+    if (weeklyCountdown.isExpired && weeklyReset) {
+      if (weeklyFraction < 1.0) {
+        weeklyFraction = 1.0;
+        p.weeklyQuota = 1.0;
+        persistedResetChanged = true;
+      }
+      if (p.weeklyResetTime || p.weeklyDesc) {
+        p.weeklyResetTime = null;
+        p.weeklyDesc = '';
+        weeklyReset = null;
+        persistedResetChanged = true;
+      }
     }
     const weeklyPercent = Math.round(weeklyFraction * 100);
 
@@ -265,18 +292,28 @@ export async function getAllAccountsQuotaSummary(cdp) {
       // 5-Hour Limit properties
       fiveHourFraction,
       fiveHourPercent,
-      fiveHourCountdownText: fiveHourCountdown.text,
+      fiveHourResetTime: fiveHourReset,
+      fiveHourCountdownText: (!fiveHourReset && fiveHourFraction < 1.0) ? 'Cached' : fiveHourCountdown.text,
       fiveHourDesc: p.fiveHourDesc || '',
       // Weekly Limit properties
       weeklyFraction,
       weeklyPercent,
-      weeklyCountdownText: weeklyCountdown.text,
+      weeklyResetTime: weeklyReset,
+      weeklyCountdownText: (!weeklyReset && weeklyFraction < 1.0) ? 'Cached' : weeklyCountdown.text,
       weeklyDesc: p.weeklyDesc || '',
       // Legacy backward-compatibility mappings
       remainingFraction: fiveHourFraction,
       remainingPercent: fiveHourPercent,
-      resetCountdownText: fiveHourCountdown.text,
+      resetCountdownText: (!fiveHourReset && fiveHourFraction < 1.0) ? 'Cached' : fiveHourCountdown.text,
       status: status
     };
   });
+
+  if (persistedResetChanged) {
+    try {
+      saveProfiles(profiles);
+    } catch {}
+  }
+
+  return summary;
 }

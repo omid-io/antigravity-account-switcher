@@ -1980,7 +1980,8 @@ body.dark .agy-ver-tag.new {
 }
 
 /* Confirmation Dialog (Modal Overlay) */
-#agy-confirm-dialog {
+#agy-confirm-dialog,
+#agy-delete-dialog {
   position: absolute;
   inset: 0;
   background: var(--agy-confirm-overlay);
