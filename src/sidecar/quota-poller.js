@@ -140,7 +140,7 @@ export async function fetchActiveQuota(cdp) {
           email: u.email || '',
           name: u.name || '',
           plan,
-          profilePictureUrl: u.profilePictureUrl || '',
+          profilePictureUrl: u.profilePictureUrl || u.avatarUrl || u.picture || u.photoUrl || '',
           fiveHourQuota,
           fiveHourResetTime,
           fiveHourDesc,

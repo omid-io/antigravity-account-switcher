@@ -71,7 +71,7 @@
         existingAvatar.innerHTML = `
           <div class="agy-avatar-badge">
             <div class="agy-avatar-inner-ring">
-              <img id="agy-avatar-img" class="agy-avatar-img" src="" alt="Google Profile" style="display:none;" />
+              <img id="agy-avatar-img" class="agy-avatar-img" src="" alt="Google Profile" referrerpolicy="no-referrer" style="display:none;" />
               <div id="agy-avatar-fallback" class="agy-avatar-fallback"><img class="agy-avatar-fallback-img" src="${BRAND_ICON_BASE64}" alt="Switcher" /></div>
             </div>
           </div>
@@ -89,7 +89,7 @@
       avatarBtn.innerHTML = `
         <div class="agy-avatar-badge">
           <div class="agy-avatar-inner-ring">
-            <img id="agy-avatar-img" class="agy-avatar-img" src="" alt="Google Profile" style="display:none;" />
+            <img id="agy-avatar-img" class="agy-avatar-img" src="" alt="Google Profile" referrerpolicy="no-referrer" style="display:none;" />
             <div id="agy-avatar-fallback" class="agy-avatar-fallback"><img class="agy-avatar-fallback-img" src="${BRAND_ICON_BASE64}" alt="Switcher" /></div>
           </div>
         </div>
@@ -443,6 +443,14 @@
     const fallback = document.getElementById('agy-avatar-fallback');
 
     if (active.profilePictureUrl && img) {
+      img.referrerPolicy = 'no-referrer';
+      img.onerror = () => {
+        img.style.display = 'none';
+        if (fallback) {
+          fallback.innerHTML = '<img class="agy-avatar-fallback-img" src="' + BRAND_ICON_BASE64 + '" alt="Switcher" />';
+          fallback.style.display = 'flex';
+        }
+      };
       img.src = active.profilePictureUrl;
       img.style.display = 'block';
       if (fallback) fallback.style.display = 'none';
@@ -493,7 +501,7 @@
     const getAvatarHtml = (acc, isHero = false) => {
       const initials = (acc.name || acc.email || 'A').slice(0, 1).toUpperCase();
       if (acc.profilePictureUrl) {
-        return `<img src="${acc.profilePictureUrl}" alt="Avatar" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='flex';" /><span style="display:none;">${initials}</span>`;
+        return `<img src="${acc.profilePictureUrl}" alt="Avatar" referrerpolicy="no-referrer" onerror="this.style.display='none';if(this.nextElementSibling)this.nextElementSibling.style.display='flex';" /><span style="display:none;">${initials}</span>`;
       }
       return `<span>${initials}</span>`;
     };
@@ -668,12 +676,37 @@
     await fetchAndRenderAccounts(false);
   }
 
+  async function performRendererLogout() {
+    try {
+      const csrf = window.__APP_CONFIG__?.csrfToken || '';
+      const port = window.location.port || '51339';
+      if (!csrf) return false;
+      const res = await fetch(`https://127.0.0.1:${port}/exa.language_server_pb.LanguageServerService/AuthLogout`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': csrf },
+        body: JSON.stringify({})
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
   async function onAddAccountClick() {
     const btn = document.getElementById('agy-add-account-btn');
-    if (btn) btn.innerHTML = `<span>Opening Login...</span>`;
+    const originalHtml = btn ? btn.innerHTML : '';
+    if (btn) {
+      btn.disabled = true;
+      btn.innerHTML = `<span>Opening Login...</span>`;
+    }
 
     try {
-      const res = await fetch(`${API_BASE}/api/add-account`, { method: 'POST' });
+      const loggedOutInRenderer = await performRendererLogout();
+      const res = await fetch(`${API_BASE}/api/add-account`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ loggedOutInRenderer })
+      });
       const data = await res.json();
       if (data.ok) {
         closePopover();
@@ -681,7 +714,10 @@
     } catch (err) {
       alert('Failed to initiate login: ' + err.message);
     } finally {
-      if (btn) btn.innerHTML = `<span>Add Account</span>`;
+      if (btn) {
+        btn.disabled = false;
+        btn.innerHTML = originalHtml || `<span>Add Account</span>`;
+      }
     }
   }
 
@@ -845,7 +881,12 @@
       proceedBtn.disabled = true;
       proceedBtn.textContent = 'Opening...';
       try {
-        await fetch(`${API_BASE}/api/add-account`, { method: 'POST' });
+        const loggedOutInRenderer = await performRendererLogout();
+        await fetch(`${API_BASE}/api/add-account`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ loggedOutInRenderer })
+        });
         hideConfirm();
       } catch (e) {
         proceedBtn.disabled = false;

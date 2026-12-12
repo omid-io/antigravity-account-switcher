@@ -30,20 +30,22 @@ const HOST = '127.0.0.1';
 let isSwitchingInProgress = false;
 let pendingPostSwitchCheck = null;
 
-async function triggerAuthLogoutAndReload(cdp) {
-  await cdp.evaluate(`(async () => {
-    try {
-      const csrf = window.__APP_CONFIG__?.csrfToken || '';
-      const port = window.location.port || '51339';
-      await fetch('https://127.0.0.1:' + port + '/exa.language_server_pb.LanguageServerService/AuthLogout', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': csrf },
-        body: JSON.stringify({})
-      });
-    } catch (e) {
-      console.error('Logout error:', e);
-    }
-  })()`, true, 4000).catch(() => {});
+async function triggerAuthLogoutAndReload(cdp, skipEvalLogout = false) {
+  if (!skipEvalLogout) {
+    await cdp.evaluate(`(async () => {
+      try {
+        const csrf = window.__APP_CONFIG__?.csrfToken || '';
+        const port = window.location.port || '51339';
+        await fetch('https://127.0.0.1:' + port + '/exa.language_server_pb.LanguageServerService/AuthLogout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-codeium-csrf-token': csrf },
+          body: JSON.stringify({})
+        });
+      } catch (e) {
+        console.error('Logout error:', e);
+      }
+    })()`, true, 4000).catch(() => {});
+  }
 
   await cdp.reloadWindow().catch(() => {});
 }
@@ -279,8 +281,8 @@ async function main() {
         // 1. Snapshot current active session to ensure it is not lost
         try { snapshotCurrentSession(); } catch {}
 
-        // 2. Instruct renderer to log out and show login page
-        await triggerAuthLogoutAndReload(cdp);
+        // 2. Instruct renderer to log out (if not already done in renderer) and show login page
+        await triggerAuthLogoutAndReload(cdp, Boolean(body?.loggedOutInRenderer));
 
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: true, message: 'Logged out. Please log in with the new account.' }));
@@ -476,6 +478,13 @@ async function main() {
           }
         } else {
           pendingPostSwitchCheck = null;
+          // For newly added accounts, fetch active profile metadata (avatar/plan) once LanguageServer settles
+          const activeProf = listProfiles().find(p => p.isActive);
+          if (activeProf && !activeProf.profilePictureUrl) {
+            setTimeout(() => {
+              fetchActiveQuota(cdp).catch(() => {});
+            }, 2500);
+          }
         }
       }, 1200);
     }

@@ -6,7 +6,7 @@
   globalThis.__AGY_SWITCHER_BOOT_INSTALLED__ = true;
 
   try {
-    const { app } = require('electron');
+    const { app, BrowserWindow } = require('electron');
     const http = require('node:http');
 
     const SIDECAR_HOST = '127.0.0.1';
@@ -33,10 +33,18 @@
     }
 
     function getPrimaryContents() {
-      for (const contents of Array.from(trackedContents)) {
-        if (isTargetContents(contents)) return contents;
+      const candidates = Array.from(trackedContents).filter(isTargetContents);
+      if (candidates.length === 0) return null;
+      // Prefer focused window's contents, then most recently created workbench contents
+      for (let i = candidates.length - 1; i >= 0; i--) {
+        try {
+          const win = BrowserWindow.fromWebContents(candidates[i]);
+          if (win && !win.isDestroyed() && win.isFocused()) {
+            return candidates[i];
+          }
+        } catch {}
       }
-      return null;
+      return candidates[candidates.length - 1];
     }
 
     function httpRequestJson(method, reqPath, payload = null, timeoutMs = 2000) {
